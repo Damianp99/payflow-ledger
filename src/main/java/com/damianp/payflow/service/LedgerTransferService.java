@@ -17,6 +17,7 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Supplier;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -52,7 +53,7 @@ public class LedgerTransferService {
         String key = validateIdempotencyKey(idempotencyKey);
         String requestHash = idempotencyService.hashPayload("TOP_UP|" + accountId + "|" + amount.toPlainString());
 
-        return executeWithOptimisticRetry(() -> transactionTemplate.execute(status -> {
+        return executeIdempotentWithRetry(key, requestHash, () -> transactionTemplate.execute(status -> {
             Optional<TransferResult> replay = idempotencyService.findReplay(key, requestHash);
             if (replay.isPresent()) {
                 return replay.get();
@@ -114,7 +115,7 @@ public class LedgerTransferService {
                 "TRANSFER|" + sourceAccountId + "|" + targetAccountId + "|" + amount.toPlainString()
         );
 
-        return executeWithOptimisticRetry(() -> transactionTemplate.execute(status -> {
+        return executeIdempotentWithRetry(key, requestHash, () -> transactionTemplate.execute(status -> {
             Optional<TransferResult> replay = idempotencyService.findReplay(key, requestHash);
             if (replay.isPresent()) {
                 return replay.get();
@@ -184,13 +185,20 @@ public class LedgerTransferService {
         }));
     }
 
-    private TransferResult executeWithOptimisticRetry(Supplier<TransferResult> action) {
+    private TransferResult executeIdempotentWithRetry(String key, String requestHash, Supplier<TransferResult> action) {
         ObjectOptimisticLockingFailureException lastFailure = null;
         for (int attempt = 1; attempt <= maxOptimisticRetries; attempt++) {
             try {
                 return action.get();
             } catch (ObjectOptimisticLockingFailureException ex) {
                 lastFailure = ex;
+            } catch (DataIntegrityViolationException ex) {
+                // Another concurrent request with the same Idempotency-Key committed first.
+                Optional<TransferResult> replay = idempotencyService.findReplayInNewTransaction(key, requestHash);
+                if (replay.isPresent()) {
+                    return replay.get();
+                }
+                throw ex;
             }
         }
         throw new ConcurrentTransferException(

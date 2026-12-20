@@ -13,6 +13,8 @@ import java.util.HexFormat;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class IdempotencyService {
@@ -36,23 +38,12 @@ public class IdempotencyService {
     }
 
     public Optional<TransferResult> findReplay(String key, String requestHash) {
-        return repository.findByIdempotencyKey(key).map(record -> {
-            if (!record.getRequestHash().equals(requestHash)) {
-                throw new IdempotencyConflictException(key);
-            }
-            TransferResult stored = deserialize(record.getResponseBody());
-            return new TransferResult(
-                    stored.transactionId(),
-                    stored.operation(),
-                    stored.sourceAccountId(),
-                    stored.targetAccountId(),
-                    stored.amount(),
-                    stored.currency(),
-                    stored.targetBalanceAfter(),
-                    stored.createdAt(),
-                    true
-            );
-        });
+        return repository.findByIdempotencyKey(key).map(record -> toReplayResult(record, key, requestHash));
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW, readOnly = true)
+    public Optional<TransferResult> findReplayInNewTransaction(String key, String requestHash) {
+        return repository.findByIdempotencyKey(key).map(record -> toReplayResult(record, key, requestHash));
     }
 
     public void store(String key, String operation, String requestHash, int status, TransferResult result) {
@@ -65,7 +56,25 @@ public class IdempotencyService {
                 serialize(result),
                 Instant.now()
         );
-        repository.save(record);
+        repository.saveAndFlush(record);
+    }
+
+    private TransferResult toReplayResult(IdempotencyRecord record, String key, String requestHash) {
+        if (!record.getRequestHash().equals(requestHash)) {
+            throw new IdempotencyConflictException(key);
+        }
+        TransferResult stored = deserialize(record.getResponseBody());
+        return new TransferResult(
+                stored.transactionId(),
+                stored.operation(),
+                stored.sourceAccountId(),
+                stored.targetAccountId(),
+                stored.amount(),
+                stored.currency(),
+                stored.targetBalanceAfter(),
+                stored.createdAt(),
+                true
+        );
     }
 
     private String serialize(TransferResult result) {
