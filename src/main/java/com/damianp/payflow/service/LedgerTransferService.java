@@ -8,6 +8,7 @@ import com.damianp.payflow.exception.AccountNotFoundException;
 import com.damianp.payflow.exception.ConcurrentTransferException;
 import com.damianp.payflow.exception.InsufficientFundsException;
 import com.damianp.payflow.exception.InvalidTransferException;
+import com.damianp.payflow.messaging.LedgerEventPayload;
 import com.damianp.payflow.repository.AccountRepository;
 import com.damianp.payflow.repository.LedgerEntryRepository;
 import java.math.BigDecimal;
@@ -30,6 +31,7 @@ public class LedgerTransferService {
     private final AccountRepository accountRepository;
     private final LedgerEntryRepository ledgerEntryRepository;
     private final IdempotencyService idempotencyService;
+    private final OutboxService outboxService;
     private final TransactionTemplate transactionTemplate;
     private final int maxOptimisticRetries;
 
@@ -37,12 +39,14 @@ public class LedgerTransferService {
             AccountRepository accountRepository,
             LedgerEntryRepository ledgerEntryRepository,
             IdempotencyService idempotencyService,
+            OutboxService outboxService,
             PlatformTransactionManager transactionManager,
             @Value("${payflow.ledger.max-optimistic-retries:3}") int maxOptimisticRetries
     ) {
         this.accountRepository = accountRepository;
         this.ledgerEntryRepository = ledgerEntryRepository;
         this.idempotencyService = idempotencyService;
+        this.outboxService = outboxService;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
         this.transactionTemplate.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         this.maxOptimisticRetries = Math.max(1, maxOptimisticRetries);
@@ -81,6 +85,18 @@ public class LedgerTransferService {
                     now
             );
             ledgerEntryRepository.save(creditEntry);
+
+            outboxService.enqueue("ACCOUNT", account.getId(), new LedgerEventPayload(
+                    UUID.randomUUID(),
+                    txId,
+                    "TOP_UP_COMPLETED",
+                    null,
+                    account.getId(),
+                    amount,
+                    account.getCurrency(),
+                    creditEntry.getReference(),
+                    now
+            ));
 
             TransferResult result = new TransferResult(
                     txId,
@@ -169,6 +185,18 @@ public class LedgerTransferService {
             ledgerEntryRepository.save(debitEntry);
             ledgerEntryRepository.save(creditEntry);
 
+            outboxService.enqueue("TRANSFER", txId, new LedgerEventPayload(
+                    UUID.randomUUID(),
+                    txId,
+                    "TRANSFER_COMPLETED",
+                    source.getId(),
+                    target.getId(),
+                    amount,
+                    source.getCurrency(),
+                    reference,
+                    now
+            ));
+
             TransferResult result = new TransferResult(
                     txId,
                     "TRANSFER",
@@ -193,7 +221,6 @@ public class LedgerTransferService {
             } catch (ObjectOptimisticLockingFailureException ex) {
                 lastFailure = ex;
             } catch (DataIntegrityViolationException ex) {
-                // Another concurrent request with the same Idempotency-Key committed first.
                 Optional<TransferResult> replay = idempotencyService.findReplayInNewTransaction(key, requestHash);
                 if (replay.isPresent()) {
                     return replay.get();
