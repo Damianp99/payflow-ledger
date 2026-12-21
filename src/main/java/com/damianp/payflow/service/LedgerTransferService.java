@@ -2,8 +2,9 @@ package com.damianp.payflow.service;
 
 import com.damianp.payflow.domain.Account;
 import com.damianp.payflow.domain.AccountStatus;
-import com.damianp.payflow.domain.EntryType;
 import com.damianp.payflow.domain.LedgerEntry;
+import com.damianp.payflow.domain.LedgerEntryFactory;
+import com.damianp.payflow.domain.MoneyPolicy;
 import com.damianp.payflow.exception.AccountNotFoundException;
 import com.damianp.payflow.exception.ConcurrentTransferException;
 import com.damianp.payflow.exception.InsufficientFundsException;
@@ -12,7 +13,6 @@ import com.damianp.payflow.messaging.LedgerEventPayload;
 import com.damianp.payflow.repository.AccountRepository;
 import com.damianp.payflow.repository.LedgerEntryRepository;
 import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.time.Instant;
 import java.util.Optional;
 import java.util.UUID;
@@ -53,7 +53,7 @@ public class LedgerTransferService {
     }
 
     public TransferResult topUp(String idempotencyKey, UUID accountId, BigDecimal rawAmount, String reference) {
-        BigDecimal amount = normalizePositiveAmount(rawAmount);
+        BigDecimal amount = MoneyPolicy.normalizePositiveAmount(rawAmount);
         String key = validateIdempotencyKey(idempotencyKey);
         String requestHash = idempotencyService.hashPayload("TOP_UP|" + accountId + "|" + amount.toPlainString());
 
@@ -69,21 +69,12 @@ public class LedgerTransferService {
 
             Instant now = Instant.now();
             UUID txId = UUID.randomUUID();
+            String resolvedReference = reference != null ? reference : "top-up";
 
             account.credit(amount, now);
             accountRepository.saveAndFlush(account);
 
-            LedgerEntry creditEntry = new LedgerEntry(
-                    UUID.randomUUID(),
-                    txId,
-                    account.getId(),
-                    EntryType.CREDIT,
-                    amount,
-                    account.getCurrency(),
-                    account.getBalance(),
-                    reference != null ? reference : "top-up",
-                    now
-            );
+            LedgerEntry creditEntry = LedgerEntryFactory.credit(txId, account, amount, resolvedReference, now);
             ledgerEntryRepository.save(creditEntry);
 
             outboxService.enqueue("ACCOUNT", account.getId(), new LedgerEventPayload(
@@ -94,7 +85,7 @@ public class LedgerTransferService {
                     account.getId(),
                     amount,
                     account.getCurrency(),
-                    creditEntry.getReference(),
+                    resolvedReference,
                     now
             ));
 
@@ -121,7 +112,7 @@ public class LedgerTransferService {
             BigDecimal rawAmount,
             String reference
     ) {
-        BigDecimal amount = normalizePositiveAmount(rawAmount);
+        BigDecimal amount = MoneyPolicy.normalizePositiveAmount(rawAmount);
         String key = validateIdempotencyKey(idempotencyKey);
         if (sourceAccountId.equals(targetAccountId)) {
             throw new InvalidTransferException("Source and target accounts must be different");
@@ -144,10 +135,8 @@ public class LedgerTransferService {
 
             ensureActive(source);
             ensureActive(target);
+            MoneyPolicy.ensureSameCurrency(source, target);
 
-            if (!source.getCurrency().equals(target.getCurrency())) {
-                throw new InvalidTransferException("Cross-currency transfers are not supported");
-            }
             if (source.getBalance().compareTo(amount) < 0) {
                 throw new InsufficientFundsException(source.getId(), source.getBalance(), amount);
             }
@@ -160,30 +149,8 @@ public class LedgerTransferService {
             accountRepository.saveAndFlush(source);
             accountRepository.saveAndFlush(target);
 
-            LedgerEntry debitEntry = new LedgerEntry(
-                    UUID.randomUUID(),
-                    txId,
-                    source.getId(),
-                    EntryType.DEBIT,
-                    amount,
-                    source.getCurrency(),
-                    source.getBalance(),
-                    reference,
-                    now
-            );
-            LedgerEntry creditEntry = new LedgerEntry(
-                    UUID.randomUUID(),
-                    txId,
-                    target.getId(),
-                    EntryType.CREDIT,
-                    amount,
-                    target.getCurrency(),
-                    target.getBalance(),
-                    reference,
-                    now
-            );
-            ledgerEntryRepository.save(debitEntry);
-            ledgerEntryRepository.save(creditEntry);
+            ledgerEntryRepository.save(LedgerEntryFactory.debit(txId, source, amount, reference, now));
+            ledgerEntryRepository.save(LedgerEntryFactory.credit(txId, target, amount, reference, now));
 
             outboxService.enqueue("TRANSFER", txId, new LedgerEventPayload(
                     UUID.randomUUID(),
@@ -232,16 +199,6 @@ public class LedgerTransferService {
                 "Account was updated concurrently; retry limit (" + maxOptimisticRetries + ") exceeded",
                 lastFailure
         );
-    }
-
-    private BigDecimal normalizePositiveAmount(BigDecimal rawAmount) {
-        if (rawAmount == null || rawAmount.compareTo(BigDecimal.ZERO) <= 0) {
-            throw new InvalidTransferException("Amount must be strictly positive");
-        }
-        if (rawAmount.stripTrailingZeros().scale() > 2) {
-            throw new InvalidTransferException("Amount supports at most 2 decimal places");
-        }
-        return rawAmount.setScale(4, RoundingMode.HALF_UP);
     }
 
     private String validateIdempotencyKey(String key) {
