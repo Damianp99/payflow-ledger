@@ -2,6 +2,7 @@ package com.damianp.payflow.messaging;
 
 import com.damianp.payflow.domain.OutboxEvent;
 import com.damianp.payflow.domain.OutboxStatus;
+import com.damianp.payflow.observability.LedgerMetrics;
 import com.damianp.payflow.repository.OutboxEventRepository;
 import java.time.Instant;
 import java.util.List;
@@ -23,6 +24,7 @@ public class OutboxPublisher {
 
     private final OutboxEventRepository outboxEventRepository;
     private final KafkaTemplate<String, String> kafkaTemplate;
+    private final LedgerMetrics metrics;
     private final boolean enabled;
     private final int batchSize;
     private final String topic;
@@ -30,12 +32,14 @@ public class OutboxPublisher {
     public OutboxPublisher(
             OutboxEventRepository outboxEventRepository,
             KafkaTemplate<String, String> kafkaTemplate,
+            LedgerMetrics metrics,
             @Value("${payflow.outbox.enabled:true}") boolean enabled,
             @Value("${payflow.outbox.batch-size:50}") int batchSize,
             @Value("${payflow.outbox.topic:ledger.events}") String topic
     ) {
         this.outboxEventRepository = outboxEventRepository;
         this.kafkaTemplate = kafkaTemplate;
+        this.metrics = metrics;
         this.enabled = enabled;
         this.batchSize = Math.max(1, batchSize);
         this.topic = topic;
@@ -77,6 +81,7 @@ public class OutboxPublisher {
             }
             outboxEventRepository.save(event);
         }
+        metrics.recordOutboxPublished(publishedCount);
         return publishedCount;
     }
 }

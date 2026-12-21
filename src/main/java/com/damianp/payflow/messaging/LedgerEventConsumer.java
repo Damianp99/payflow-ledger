@@ -1,5 +1,6 @@
 package com.damianp.payflow.messaging;
 
+import com.damianp.payflow.observability.LedgerMetrics;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.Set;
@@ -23,11 +24,13 @@ public class LedgerEventConsumer {
     private static final Logger log = LoggerFactory.getLogger(LedgerEventConsumer.class);
 
     private final ObjectMapper objectMapper;
+    private final LedgerMetrics metrics;
     private final Set<UUID> processedEventIds = ConcurrentHashMap.newKeySet();
     private final AtomicInteger dltCount = new AtomicInteger();
 
-    public LedgerEventConsumer(ObjectMapper objectMapper) {
+    public LedgerEventConsumer(ObjectMapper objectMapper, LedgerMetrics metrics) {
         this.objectMapper = objectMapper;
+        this.metrics = metrics;
     }
 
     @RetryableTopic(
@@ -48,7 +51,6 @@ public class LedgerEventConsumer {
             return;
         }
 
-        // Simulate a poison-pill failure path for integration testing of DLT routing.
         if ("POISON_PILL".equalsIgnoreCase(payload.reference())) {
             processedEventIds.remove(payload.eventId());
             throw new IllegalStateException("Rejected poison-pill ledger event: " + payload.eventId());
@@ -65,6 +67,7 @@ public class LedgerEventConsumer {
             @Header(name = KafkaHeaders.EXCEPTION_MESSAGE, required = false) String errorMessage
     ) {
         dltCount.incrementAndGet();
+        metrics.recordDltMessage();
         log.error("Routed message to DLT from topic={} error={} payload={}",
                 originalTopic, errorMessage, rawMessage);
     }
