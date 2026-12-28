@@ -1,5 +1,7 @@
 # payflow-ledger
 
+[![CI](https://github.com/Damianp99/payflow-ledger/actions/workflows/ci.yml/badge.svg)](https://github.com/Damianp99/payflow-ledger/actions/workflows/ci.yml)
+
 An idempotent, double-entry mini ledger service built with **Java 21**, **Spring Boot 3.5**, **PostgreSQL**, **Flyway**, and **Apache Kafka**.
 
 Designed as a pragmatic backend PoC demonstrating safe money movement, concurrency control via optimistic locking, atomic event publishing via the Transactional Outbox pattern, Kafka retry/DLT handling, and standardized RFC 9457 Problem Details error responses.
@@ -26,21 +28,29 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for detailed design notes and trade-offs.
 - **Optimistic locking with bounded retries**: Uses JPA `@Version` on `accounts` with up to 3 automatic retries on concurrent updates.
 - **Transactional Outbox + Kafka DLT**: Persists domain events in `outbox_events` inside the ledger transaction and publishes asynchronously to `ledger.events`. Downstream consumption uses `@RetryableTopic` with exponential backoff and routes poison pills to `ledger.events-dlt`.
 - **RFC 9457 Problem Details**: Uniform machine-readable error responses (`ACCOUNT_NOT_FOUND`, `INSUFFICIENT_FUNDS`, `IDEMPOTENCY_CONFLICT`, `VALIDATION_FAILED`).
+- **OpenAPI / Swagger UI**: Interactive API documentation at `/swagger-ui.html` and OpenAPI 3 specification at `/v3/api-docs`.
 - **Observability**: Spring Boot Actuator health checks (including custom `OutboxHealthIndicator`) and Prometheus-ready Micrometer metrics (`payflow.ledger.operations`, `payflow.idempotency.replays`, `payflow.outbox.published`, `payflow.kafka.dlt.messages`).
 
 ## Quickstart
 
-### 1. Start PostgreSQL & Kafka
+### Option A: One-command full stack (Docker Compose)
 ```bash
-docker compose up -d
+docker compose up --build
 ```
+This builds the service image and starts PostgreSQL 16, Apache Kafka, and `payflow-ledger` on `http://localhost:8080`.
 
-### 2. Run the service
+### Option B: Run the service locally with Maven
 ```bash
+docker compose up -d postgres kafka
 mvn spring-boot:run
 ```
 
-### 3. Try the API
+### Interactive API Docs
+Once the service is running:
+- Swagger UI: `http://localhost:8080/swagger-ui.html`
+- OpenAPI JSON: `http://localhost:8080/v3/api-docs`
+
+### Try the API
 ```bash
 # Create two accounts
 ALICE=$(curl -s -X POST http://localhost:8080/api/v1/accounts \
@@ -89,3 +99,7 @@ Because this repository is intentionally scoped as a focused backend PoC:
 3. **No authentication layer**: Assumes upstream API gateway authentication/JWT validation; accounts are not scoped to authenticated principals.
 4. **In-memory consumer deduplication**: `LedgerEventConsumer` tracks processed `eventId`s in a `ConcurrentHashMap` for simplicity; a production consumer would persist processed IDs in a deduplication table or Redis with TTL.
 5. **No idempotency key TTL cleanup**: `idempotency_records` grows unbounded in this PoC; production systems should expire keys after 24 to 72 hours via a scheduled cleanup job or partitioned table.
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).

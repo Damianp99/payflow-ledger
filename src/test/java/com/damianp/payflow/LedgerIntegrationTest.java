@@ -153,6 +153,16 @@ class LedgerIntegrationTest {
                         .isGreaterThan(dltBefore));
     }
 
+    @Test
+    void exposesOpenApiSpecificationWithLedgerEndpoints() throws Exception {
+        mockMvc.perform(get("/v3/api-docs"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.info.title").value("Payflow Ledger API"))
+                .andExpect(jsonPath("$.paths['/api/v1/accounts']").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/transfers']").exists())
+                .andExpect(jsonPath("$.paths['/api/v1/transfers/top-up']").exists());
+    }
+
     private String createAccount(String ownerName) throws Exception {
         MvcResult result = mockMvc.perform(post("/api/v1/accounts")
                         .contentType(MediaType.APPLICATION_JSON)
