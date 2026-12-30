@@ -23,7 +23,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for detailed design notes and trade-offs.
 
 ## Key Capabilities
 
-- **Double-entry accounting**: Every top-up and peer-to-peer transfer writes immutable `DEBIT` / `CREDIT` rows in `ledger_entries` alongside updated `accounts.balance` in a single ACID transaction.
+- **Double-entry accounting**: Every top-up and peer-to-peer transfer writes immutable `DEBIT` / `CREDIT` rows in `ledger_entries` alongside updated `accounts.balance` in a single ACID transaction. A top-up debits the internal external funding account and credits the customer account, so every transaction sums to zero.
 - **Idempotency with payload verification**: Enforces `Idempotency-Key` uniqueness with SHA-256 request hashing. Replaying the same request returns the original transaction (`Idempotent-Replayed: true`); reusing a key with a different payload returns `409 Conflict`.
 - **Optimistic locking with bounded retries**: Uses JPA `@Version` on `accounts` with up to 3 automatic retries on concurrent updates.
 - **Transactional Outbox + Kafka DLT**: Persists domain events in `outbox_events` inside the ledger transaction and publishes asynchronously to `ledger.events`. Downstream consumption uses `@RetryableTopic` with exponential backoff and routes poison pills to `ledger.events-dlt`.

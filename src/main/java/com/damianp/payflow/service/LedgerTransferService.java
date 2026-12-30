@@ -2,6 +2,7 @@ package com.damianp.payflow.service;
 
 import com.damianp.payflow.domain.Account;
 import com.damianp.payflow.domain.AccountStatus;
+import com.damianp.payflow.domain.FundingAccounts;
 import com.damianp.payflow.domain.LedgerEntry;
 import com.damianp.payflow.domain.LedgerEntryFactory;
 import com.damianp.payflow.domain.MoneyPolicy;
@@ -69,17 +70,25 @@ public class LedgerTransferService {
                     return replay.get();
                 }
 
-                Account account = accountRepository.findById(accountId)
-                        .orElseThrow(() -> new AccountNotFoundException(accountId));
+                Account account = loadCustomerAccount(accountId);
+
+                // Double entry: the funding account is debited and the customer account is credited.
+                Account funding = accountRepository.findById(FundingAccounts.EXTERNAL_FUNDING_ID)
+                        .filter(Account::isSystemAccount)
+                        .orElseThrow(() -> new IllegalStateException("External funding account is missing"));
                 ensureActive(account);
+                ensureActive(funding);
+                MoneyPolicy.ensureSameCurrency(funding, account);
 
                 Instant now = Instant.now();
                 UUID txId = UUID.randomUUID();
                 String resolvedReference = reference != null ? reference : "top-up";
 
+                funding.debit(amount, now);
                 account.credit(amount, now);
-                accountRepository.saveAndFlush(account);
+                saveInIdOrder(funding, account);
 
+                ledgerEntryRepository.save(LedgerEntryFactory.debit(txId, funding, amount, resolvedReference, now));
                 LedgerEntry creditEntry = LedgerEntryFactory.credit(txId, account, amount, resolvedReference, now);
                 ledgerEntryRepository.save(creditEntry);
 
@@ -146,10 +155,8 @@ public class LedgerTransferService {
                     return replay.get();
                 }
 
-                Account source = accountRepository.findById(sourceAccountId)
-                        .orElseThrow(() -> new AccountNotFoundException(sourceAccountId));
-                Account target = accountRepository.findById(targetAccountId)
-                        .orElseThrow(() -> new AccountNotFoundException(targetAccountId));
+                Account source = loadCustomerAccount(sourceAccountId);
+                Account target = loadCustomerAccount(targetAccountId);
 
                 ensureActive(source);
                 ensureActive(target);
@@ -164,8 +171,7 @@ public class LedgerTransferService {
 
                 source.debit(amount, now);
                 target.credit(amount, now);
-                accountRepository.saveAndFlush(source);
-                accountRepository.saveAndFlush(target);
+                saveInIdOrder(source, target);
 
                 ledgerEntryRepository.save(LedgerEntryFactory.debit(txId, source, amount, reference, now));
                 ledgerEntryRepository.save(LedgerEntryFactory.credit(txId, target, amount, reference, now));
@@ -238,6 +244,28 @@ public class LedgerTransferService {
             throw new InvalidTransferException("Idempotency-Key exceeds maximum length of 128 characters");
         }
         return trimmed;
+    }
+
+    private Account loadCustomerAccount(UUID accountId) {
+        return accountRepository.findById(accountId)
+                .filter(account -> !account.isSystemAccount())
+                .orElseThrow(() -> new AccountNotFoundException(accountId));
+    }
+
+    /** Flushes both accounts in ascending id order so concurrent writers lock rows in the same order. */
+    private void saveInIdOrder(Account first, Account second) {
+        if (compareIds(first.getId(), second.getId()) <= 0) {
+            accountRepository.saveAndFlush(first);
+            accountRepository.saveAndFlush(second);
+        } else {
+            accountRepository.saveAndFlush(second);
+            accountRepository.saveAndFlush(first);
+        }
+    }
+
+    private static int compareIds(UUID left, UUID right) {
+        int cmp = Long.compareUnsigned(left.getMostSignificantBits(), right.getMostSignificantBits());
+        return cmp != 0 ? cmp : Long.compareUnsigned(left.getLeastSignificantBits(), right.getLeastSignificantBits());
     }
 
     private void ensureActive(Account account) {
