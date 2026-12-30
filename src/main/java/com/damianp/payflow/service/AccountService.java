@@ -57,14 +57,14 @@ public class AccountService {
     @Transactional(readOnly = true)
     public Account getAccount(UUID accountId) {
         return accountRepository.findById(accountId)
+                .filter(account -> !account.isSystemAccount())
                 .orElseThrow(() -> new AccountNotFoundException(accountId));
     }
 
     @Transactional(readOnly = true)
     public List<LedgerEntry> getEntries(UUID accountId, int limit) {
-        if (!accountRepository.existsById(accountId)) {
-            throw new AccountNotFoundException(accountId);
-        }
+        // System accounts (external funding) are internal and reported as not found.
+        getAccount(accountId);
         int safeLimit = Math.max(1, Math.min(limit, 100));
         return ledgerEntryRepository.findByAccountIdOrderByCreatedAtDesc(accountId, PageRequest.of(0, safeLimit));
     }

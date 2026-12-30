@@ -15,6 +15,12 @@ For a transfer between account A and account B, a single ACID transaction:
 
 If any step fails, PostgreSQL rolls back the entire unit of work.
 
+A top-up follows the same rule. The counterparty is the internal **external funding** account (`account_kind = 'FUNDING'`, seeded by `V3__double_entry_funding.sql`):
+1. Debits the funding account, which is allowed to go negative, and credits the customer account.
+2. Appends one `DEBIT` entry for the funding account and one `CREDIT` entry for the customer, with the same `transaction_id`.
+
+Every transaction therefore sums to zero, and the sum of all `accounts.balance` values stays zero. The funding account is internal: reading it, topping it up or using it in a transfer returns `404 Account not found`. Both accounts are flushed in ascending id order. The funding account is updated by every top-up, so under heavy top-up traffic it becomes a hot row handled by the optimistic retry loop.
+
 ## 2. Idempotency & Race Condition Handling
 
 Clients must provide an `Idempotency-Key` header on mutating transfer endpoints.

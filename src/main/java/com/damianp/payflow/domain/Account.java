@@ -31,6 +31,10 @@ public class Account {
     @Column(nullable = false, length = 20)
     private AccountStatus status;
 
+    @Enumerated(EnumType.STRING)
+    @Column(name = "account_kind", nullable = false, length = 20)
+    private AccountKind accountKind;
+
     @Version
     @Column(nullable = false)
     private long version;
@@ -50,6 +54,7 @@ public class Account {
         this.currency = currency;
         this.balance = initialBalance;
         this.status = AccountStatus.ACTIVE;
+        this.accountKind = AccountKind.CUSTOMER;
         this.createdAt = now;
         this.updatedAt = now;
     }
@@ -62,6 +67,10 @@ public class Account {
     public void debit(BigDecimal amount, Instant now) {
         this.balance = this.balance.subtract(amount);
         this.updatedAt = now;
+    }
+
+    public boolean isSystemAccount() {
+        return accountKind == AccountKind.FUNDING;
     }
 
     public UUID getId() {
@@ -82,6 +91,10 @@ public class Account {
 
     public AccountStatus getStatus() {
         return status;
+    }
+
+    public AccountKind getAccountKind() {
+        return accountKind;
     }
 
     public long getVersion() {
